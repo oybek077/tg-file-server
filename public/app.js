@@ -10,6 +10,7 @@ const state = {
   category: 'all',
   q: '',
   activePreviewFile: null,
+  storageMode: 'local-disk',
 };
 
 const els = {
@@ -104,7 +105,10 @@ async function fetchStats() {
     els.statFiles.textContent = data.totalFiles;
     els.statSize.textContent = formatBytes(data.totalSize);
     els.statDownloads.textContent = data.totalDownloads;
-    if (data.storageMode === 'telegram-group') {
+    state.storageMode = data.storageMode || 'local-disk';
+    if (data.storageMode === 'cloudflare-r2') {
+      els.serverStatusText.textContent = 'Cloudflare R2 • Faol';
+    } else if (data.storageMode === 'telegram-group') {
       els.serverStatusText.textContent = 'Telegram Guruh • Faol';
     } else {
       els.serverStatusText.textContent = data.botConnected ? 'Server + Bot faol' : 'Server faol';
@@ -270,8 +274,99 @@ async function deleteFile(file) {
   }
 }
 
-function uploadFiles(fileList) {
+async function uploadSingleToR2(file, index, total) {
+  const presignRes = await fetch('/api/files/presign-upload', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      ...getAuthHeaders(),
+    },
+    body: JSON.stringify({
+      filename: file.name,
+      mimeType: file.type || 'application/octet-stream',
+      size: file.size,
+    }),
+  });
+
+  if (!presignRes.ok) {
+    const err = await presignRes.json().catch(() => ({}));
+    throw new Error(err.error || 'Yuklash havolasini olib bo‘lmadi');
+  }
+
+  const { id, key, uploadUrl } = await presignRes.json();
+
+  await new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('PUT', uploadUrl);
+    xhr.setRequestHeader('Content-Type', file.type || 'application/octet-stream');
+
+    xhr.upload.addEventListener('progress', (e) => {
+      if (e.lengthComputable) {
+        const pct = Math.round((e.loaded / e.total) * 100);
+        els.uploadFileName.textContent =
+          total > 1 ? `(${index + 1}/${total}) ${file.name}` : file.name;
+        els.uploadPercent.textContent = `${pct}%`;
+        els.progressFill.style.width = `${pct}%`;
+      }
+    });
+
+    xhr.addEventListener('load', () => {
+      if (xhr.status >= 200 && xhr.status < 300) {
+        resolve();
+      } else {
+        reject(new Error(`R2 yuklash xatosi (${xhr.status})`));
+      }
+    });
+
+    xhr.addEventListener('error', () => reject(new Error('Tarmoq xatoligi yuz berdi')));
+    xhr.send(file);
+  });
+
+  const completeRes = await fetch('/api/files/complete-upload', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      ...getAuthHeaders(),
+    },
+    body: JSON.stringify({
+      id,
+      key,
+      originalName: file.name,
+      mimeType: file.type || 'application/octet-stream',
+      size: file.size,
+    }),
+  });
+
+  if (!completeRes.ok) {
+    throw new Error('Faylni ro‘yxatga saqlashda xatolik');
+  }
+}
+
+async function uploadFiles(fileList) {
   if (!fileList || fileList.length === 0) return;
+
+  if (state.storageMode === 'cloudflare-r2') {
+    els.uploadProgress.classList.remove('hidden');
+    try {
+      const files = Array.from(fileList);
+      for (let i = 0; i < files.length; i++) {
+        els.uploadFileName.textContent =
+          files.length > 1 ? `(${i + 1}/${files.length}) ${files[i].name}` : files[i].name;
+        els.uploadPercent.textContent = '0%';
+        els.progressFill.style.width = '0%';
+        await uploadSingleToR2(files[i], i, files.length);
+      }
+      haptic('light');
+      showToast('Fayl muvaffaqiyatli yuklandi');
+      await Promise.all([fetchFiles(), fetchStats()]);
+    } catch (err) {
+      showToast(err.message || 'Yuklashda xatolik');
+    } finally {
+      els.uploadProgress.classList.add('hidden');
+      els.fileInput.value = '';
+    }
+    return;
+  }
 
   const formData = new FormData();
   for (const f of fileList) {

@@ -4,8 +4,9 @@ const crypto = require('crypto');
 const { Bot, InlineKeyboard } = require('grammy');
 const store = require('./store');
 const { scheduleIndexSync } = require('./telegramStorage');
+const r2 = require('./r2Storage');
 
-function createBot({ botToken, webAppUrl, uploadsDir, storageChatId }) {
+function createBot({ botToken, webAppUrl, uploadsDir, storageChatId, useR2Storage }) {
   if (!botToken) {
     console.log('[Bot] BOT_TOKEN kiritilmagan — faqat veb-server rejimida ishlamoqda.');
     return null;
@@ -25,9 +26,11 @@ function createBot({ botToken, webAppUrl, uploadsDir, storageChatId }) {
     if (storageChatId && String(ctx.chat.id) === String(storageChatId)) return;
 
     const isHttps = webAppUrl && webAppUrl.startsWith('https://');
-    const storageNote = storageChatId
-      ? '☁️ Saqlash joyi: *Shaxsiy Telegram guruhi*'
-      : '💾 Saqlash joyi: *Server diski*';
+    const storageNote = useR2Storage
+      ? '☁️ Saqlash joyi: *Cloudflare R2 (10 GB bepul)*'
+      : storageChatId
+        ? '☁️ Saqlash joyi: *Shaxsiy Telegram guruhi/kanali*'
+        : '💾 Saqlash joyi: *Server diski*';
 
     const text =
       `Assalomu alaykum, ${ctx.from?.first_name || 'do‘st'}!\n\n` +
@@ -52,9 +55,15 @@ function createBot({ botToken, webAppUrl, uploadsDir, storageChatId }) {
 
     const stats = store.getStats();
     const mb = (stats.totalSize / (1024 * 1024)).toFixed(2);
+    const modeLabel = useR2Storage
+      ? 'Cloudflare R2'
+      : storageChatId
+        ? 'Telegram Guruhi/Kanali'
+        : 'Lokal Disk';
+
     await ctx.reply(
       `📊 *Server Statistikasi*\n` +
-        `• Saqlash rejimi: *${storageChatId ? 'Telegram Guruhi' : 'Lokal Disk'}*\n` +
+        `• Saqlash rejimi: *${modeLabel}*\n` +
         `• Jami fayllar: *${stats.totalFiles} ta*\n` +
         `• Band qilingan joy: *${mb} MB*\n` +
         `• Jami yuklab olishlar: *${stats.totalDownloads} marta*`,
@@ -63,7 +72,6 @@ function createBot({ botToken, webAppUrl, uploadsDir, storageChatId }) {
   });
 
   async function saveTelegramFile(ctx, fileId, originalName, mimeType, fileSize) {
-    // Saqlash guruhining o'zidagi xabarlarga javob qaytarmaymiz
     if (storageChatId && String(ctx.chat.id) === String(storageChatId)) return;
 
     try {
@@ -74,8 +82,31 @@ function createBot({ botToken, webAppUrl, uploadsDir, storageChatId }) {
 
       let recordData;
 
-      if (storageChatId) {
-        // Faylni shaxsiy guruhga nusxalab saqlaymiz (qayta yuklamasdan)
+      if (useR2Storage) {
+        const file = await ctx.api.getFile(fileId);
+        const fileUrl = `https://api.telegram.org/file/bot${botToken}/${file.file_path}`;
+        const response = await fetch(fileUrl);
+        if (!response.ok) throw new Error('Telegramdan faylni yuklab bo‘lmadi');
+
+        const buffer = Buffer.from(await response.arrayBuffer());
+        const ext = path.extname(originalName || '') || path.extname(file.file_path) || '';
+        const key = `files/${id}${ext}`;
+        await r2.uploadBufferToR2({
+          key,
+          buffer,
+          mimeType: mimeType || 'application/octet-stream',
+        });
+
+        recordData = {
+          id,
+          originalName: originalName || `telegram_${id}${ext}`,
+          storedName: key,
+          r2Key: key,
+          mimeType: mimeType || 'application/octet-stream',
+          size: fileSize || buffer.length,
+          uploadedBy,
+        };
+      } else if (storageChatId) {
         const copied = await bot.api.copyMessage(storageChatId, ctx.chat.id, ctx.message.message_id);
         recordData = {
           id,
@@ -110,7 +141,9 @@ function createBot({ botToken, webAppUrl, uploadsDir, storageChatId }) {
       }
 
       const record = store.addFile(recordData);
-      if (storageChatId) {
+      if (useR2Storage) {
+        r2.scheduleR2IndexSync(store.getAllFiles);
+      } else if (storageChatId) {
         scheduleIndexSync(bot, storageChatId, store.getAllFiles);
       }
 
@@ -125,7 +158,7 @@ function createBot({ botToken, webAppUrl, uploadsDir, storageChatId }) {
       );
     } catch (err) {
       console.error('[Bot] Fayl saqlashda xatolik:', err);
-      await ctx.reply('❌ Faylni saqlashda xatolik yuz berdi. Bot guruhda admin ekanligini tekshiring.');
+      await ctx.reply('❌ Faylni saqlashda xatolik yuz berdi.');
     }
   }
 
@@ -175,7 +208,7 @@ function createBot({ botToken, webAppUrl, uploadsDir, storageChatId }) {
       return;
     }
 
-    if (!storageChatId || String(ctx.chat.id) !== String(storageChatId)) return;
+    if (useR2Storage || !storageChatId || String(ctx.chat.id) !== String(storageChatId)) return;
 
     const media =
       post.document ||
@@ -184,8 +217,6 @@ function createBot({ botToken, webAppUrl, uploadsDir, storageChatId }) {
       (post.photo ? post.photo[post.photo.length - 1] : null);
 
     if (!media) return;
-
-    // Botning o'zi yuklagan fayl yoki indeks faylini qayta qo'shmaslik
     if (post.document?.file_name === 'tg-file-server-index.json') return;
     const existing = store.getAllFiles().some((f) => f.tgMessageId === post.message_id);
     if (existing) return;
