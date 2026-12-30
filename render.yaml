@@ -1,0 +1,14 @@
+services:
+  - type: web
+    name: tg-file-server
+    runtime: node
+    plan: free
+    buildCommand: npm install
+    startCommand: node server.js
+    envVars:
+      - key: BOT_TOKEN
+        sync: false
+      - key: WEBAPP_URL
+        sync: false
+      - key: MAX_FILE_SIZE_MB
+        value: 100
