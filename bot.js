@@ -1,13 +1,13 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
-const { Bot, InlineKeyboard } = require('grammy');
+const { Bot, InlineKeyboard, webhookCallback } = require('grammy');
 const store = require('./store');
 const { isUserAllowed } = require('./auth');
 const { scheduleIndexSync } = require('./telegramStorage');
 const r2 = require('./r2Storage');
 
-function createBot({ botToken, webAppUrl, uploadsDir, storageChatId, useR2Storage }) {
+function createBot({ botToken, webAppUrl, uploadsDir, storageChatId, useR2Storage, app }) {
   if (!botToken) {
     console.log('[Bot] BOT_TOKEN kiritilmagan — faqat veb-server rejimida ishlamoqda.');
     return null;
@@ -276,8 +276,38 @@ function createBot({ botToken, webAppUrl, uploadsDir, storageChatId, useR2Storag
     console.error('[Bot] Xatolik:', err.message);
   });
 
-  bot.start();
-  console.log('[Bot] Telegram bot ishga tushdi (polling).');
+  const isPublicHttps =
+    webAppUrl &&
+    webAppUrl.startsWith('https://') &&
+    !webAppUrl.includes('localhost') &&
+    !webAppUrl.includes('127.0.0.1');
+
+  if (app && isPublicHttps) {
+    const baseUrl = webAppUrl.replace(/\/$/, '');
+    const webhookPath = '/api/telegram-webhook';
+    const secretToken = crypto
+      .createHmac('sha256', botToken)
+      .update('tg-webhook-secret')
+      .digest('hex')
+      .slice(0, 32);
+
+    app.post(webhookPath, webhookCallback(bot, 'express', { secretToken }));
+
+    bot.api
+      .setWebhook(`${baseUrl}${webhookPath}`, { secret_token: secretToken })
+      .then(() => {
+        console.log(`[Bot] Telegram webhook ulandi: ${baseUrl}${webhookPath}`);
+      })
+      .catch((err) => {
+        console.error('[Bot] Webhook ulashda xatolik:', err.message);
+      });
+  } else {
+    bot.start().catch((err) => {
+      console.error('[Bot] Polling xatoligi:', err.message);
+    });
+    console.log('[Bot] Telegram bot ishga tushdi (polling).');
+  }
+
   return bot;
 }
 

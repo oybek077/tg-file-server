@@ -445,6 +445,7 @@ app.listen(PORT, async () => {
     uploadsDir: UPLOADS_DIR,
     storageChatId: STORAGE_CHAT_ID,
     useR2Storage,
+    app,
   });
 
   if (useR2Storage) {
