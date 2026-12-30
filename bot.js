@@ -162,6 +162,56 @@ function createBot({ botToken, webAppUrl, uploadsDir, storageChatId }) {
     );
   });
 
+  // Kanal postlari uchun (/chatid va kanalga bevosita tashlangan fayllarni indeksga qo'shish)
+  bot.on('channel_post', async (ctx) => {
+    const post = ctx.channelPost;
+    if (!post) return;
+
+    if (post.text && post.text.trim().startsWith('/chatid')) {
+      await ctx.reply(
+        `🆔 Ushbu kanal ID si:\n\`${ctx.chat.id}\`\n\nBuni Railway Variables ichidagi \`STORAGE_CHAT_ID\` ga kiriting.`,
+        { parse_mode: 'Markdown' }
+      );
+      return;
+    }
+
+    if (!storageChatId || String(ctx.chat.id) !== String(storageChatId)) return;
+
+    const media =
+      post.document ||
+      post.video ||
+      post.audio ||
+      (post.photo ? post.photo[post.photo.length - 1] : null);
+
+    if (!media) return;
+
+    // Botning o'zi yuklagan fayl yoki indeks faylini qayta qo'shmaslik
+    if (post.document?.file_name === 'tg-file-server-index.json') return;
+    const existing = store.getAllFiles().some((f) => f.tgMessageId === post.message_id);
+    if (existing) return;
+
+    const id = crypto.randomBytes(6).toString('hex');
+    const originalName =
+      media.file_name ||
+      media.title ||
+      (post.photo ? `channel_photo_${Date.now()}.jpg` : `channel_file_${id}`);
+    const mimeType =
+      media.mime_type || (post.photo ? 'image/jpeg' : 'application/octet-stream');
+
+    store.addFile({
+      id,
+      originalName,
+      storedName: id,
+      mimeType,
+      size: media.file_size || 0,
+      uploadedBy: 'Kanal',
+      tgFileId: media.file_id,
+      tgMessageId: post.message_id,
+      tgChatId: String(storageChatId),
+    });
+    scheduleIndexSync(bot, storageChatId, store.getAllFiles);
+  });
+
   bot.catch((err) => {
     console.error('[Bot] Xatolik:', err.message);
   });
