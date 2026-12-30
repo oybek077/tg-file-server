@@ -112,10 +112,51 @@ function scheduleIndexSync(bot, chatId, getFilesFn) {
   }, 1500);
 }
 
+function formatBytes(bytes = 0) {
+  if (!bytes) return '0 B';
+  const k = 1024;
+  const sizes = ['B', 'KB', 'MB', 'GB'];
+  const i = Math.floor(Math.log(bytes) / Math.log(k));
+  return `${parseFloat((bytes / Math.pow(k, i)).toFixed(1))} ${sizes[i]}`;
+}
+
+async function notifyStorageChat({ bot, storageChatId, webAppUrl, record, presignedUrl }) {
+  if (!bot || !storageChatId || !record) return;
+  const baseUrl = (webAppUrl || '').replace(/\/$/, '');
+  const shareUrl = baseUrl ? `${baseUrl}/s/${record.id}` : `/s/${record.id}`;
+  const text =
+    `📁 *Yangi fayl yuklandi (Cloudflare R2)*\n` +
+    `📄 Nomi: \`${record.originalName}\`\n` +
+    `📦 Hajmi: ${formatBytes(record.size)}\n` +
+    `👤 Yuklovchi: ${record.uploadedBy || 'Foydalanuvchi'}\n` +
+    `🔗 Havola: ${shareUrl}`;
+
+  try {
+    // 20 MB gacha bo'lgan fayllarni R2 havolasi orqali guruh/kanalga ham nusxalab qo'yamiz
+    if (presignedUrl && record.size > 0 && record.size <= 20 * 1024 * 1024) {
+      await bot.api.sendDocument(
+        storageChatId,
+        new InputFile(new URL(presignedUrl), record.originalName),
+        { caption: text, parse_mode: 'Markdown' }
+      );
+      return;
+    }
+  } catch (err) {
+    console.warn('[TelegramNotify] Faylni ilova qilishda ogohlantirish:', err.message);
+  }
+
+  try {
+    await bot.api.sendMessage(storageChatId, text, { parse_mode: 'Markdown' });
+  } catch (err) {
+    console.warn('[TelegramNotify] Xabar yuborishda ogohlantirish:', err.message);
+  }
+}
+
 module.exports = {
   uploadToTelegram,
   streamFromTelegram,
   deleteFromTelegram,
   loadIndexFromTelegram,
   scheduleIndexSync,
+  notifyStorageChat,
 };

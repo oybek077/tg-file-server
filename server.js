@@ -15,6 +15,7 @@ const {
   deleteFromTelegram,
   loadIndexFromTelegram,
   scheduleIndexSync,
+  notifyStorageChat,
 } = require('./telegramStorage');
 const r2 = require('./r2Storage');
 
@@ -232,6 +233,32 @@ app.post('/api/files/complete-upload', telegramAuthMiddleware, (req, res) => {
   });
 
   r2.scheduleR2IndexSync(store.getAllFiles);
+
+  if (bot && STORAGE_CHAT_ID) {
+    (async () => {
+      let presignedUrl = null;
+      if (record.size > 0 && record.size <= 20 * 1024 * 1024) {
+        try {
+          presignedUrl = await r2.getPresignedDownloadUrl({
+            key: record.r2Key,
+            filename: record.originalName,
+            mimeType: record.mimeType,
+            inline: false,
+          });
+        } catch {
+          presignedUrl = null;
+        }
+      }
+      await notifyStorageChat({
+        bot,
+        storageChatId: STORAGE_CHAT_ID,
+        webAppUrl: WEBAPP_URL,
+        record,
+        presignedUrl,
+      });
+    })();
+  }
+
   res.status(201).json({ file: record });
 });
 

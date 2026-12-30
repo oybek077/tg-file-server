@@ -165,6 +165,13 @@ function createBot({ botToken, webAppUrl, uploadsDir, storageChatId, useR2Storag
       const record = store.addFile(recordData);
       if (useR2Storage) {
         r2.scheduleR2IndexSync(store.getAllFiles);
+        if (storageChatId) {
+          try {
+            await bot.api.copyMessage(storageChatId, ctx.chat.id, ctx.message.message_id);
+          } catch (copyErr) {
+            console.warn('[Bot] Guruhga nusxalashda ogohlantirish:', copyErr.message);
+          }
+        }
       } else if (storageChatId) {
         scheduleIndexSync(bot, storageChatId, store.getAllFiles);
       }
