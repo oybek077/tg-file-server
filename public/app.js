@@ -127,6 +127,12 @@ async function fetchFiles() {
     headers: getAuthHeaders(),
   });
   if (!res.ok) {
+    if (res.status === 401 || res.status === 403) {
+      const err = await res.json().catch(() => ({}));
+      showToast(err.error || 'Faqat Telegram Mini App orqali kirish mumkin');
+      els.serverStatusText.textContent = 'Ruxsat yo‘q';
+      return;
+    }
     showToast('Fayllarni yuklashda xatolik');
     return;
   }
@@ -293,7 +299,7 @@ async function uploadSingleToR2(file, index, total) {
     throw new Error(err.error || 'Yuklash havolasini olib bo‘lmadi');
   }
 
-  const { id, key, uploadUrl } = await presignRes.json();
+  const { uploadToken, uploadUrl } = await presignRes.json();
 
   await new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
@@ -328,13 +334,7 @@ async function uploadSingleToR2(file, index, total) {
       'Content-Type': 'application/json',
       ...getAuthHeaders(),
     },
-    body: JSON.stringify({
-      id,
-      key,
-      originalName: file.name,
-      mimeType: file.type || 'application/octet-stream',
-      size: file.size,
-    }),
+    body: JSON.stringify({ uploadToken }),
   });
 
   if (!completeRes.ok) {
@@ -448,11 +448,25 @@ function openPreview(file) {
     const info = document.createElement('div');
     info.style.textAlign = 'center';
     info.style.color = 'var(--text-muted)';
-    info.innerHTML = `
-      <p style="margin-bottom: 6px; font-weight: 600; color: var(--text);">${getExtBadge(file.originalName)} fayl</p>
-      <p style="font-size: 0.85rem;">Hajmi: <span class="mono">${formatBytes(file.size)}</span></p>
-      <p style="font-size: 0.85rem; margin-top: 4px;">Yuklab olish yoki havolani nusxalash tugmasidan foydalaning.</p>
-    `;
+
+    const p1 = document.createElement('p');
+    p1.style.marginBottom = '6px';
+    p1.style.fontWeight = '600';
+    p1.style.color = 'var(--text)';
+    p1.textContent = `${getExtBadge(file.originalName)} fayl`;
+
+    const p2 = document.createElement('p');
+    p2.style.fontSize = '0.85rem';
+    p2.textContent = `Hajmi: ${formatBytes(file.size)}`;
+
+    const p3 = document.createElement('p');
+    p3.style.fontSize = '0.85rem';
+    p3.style.marginTop = '4px';
+    p3.textContent = 'Yuklab olish yoki havolani nusxalash tugmasidan foydalaning.';
+
+    info.appendChild(p1);
+    info.appendChild(p2);
+    info.appendChild(p3);
     els.previewBody.appendChild(info);
   }
 

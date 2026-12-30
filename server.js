@@ -26,7 +26,6 @@ const WEBAPP_URL = process.env.WEBAPP_URL?.trim() || `http://localhost:${PORT}`;
 const useR2Storage = r2.isR2Configured();
 const useTelegramStorage = !useR2Storage && Boolean(BOT_TOKEN && STORAGE_CHAT_ID);
 
-// R2 da cheklov yo'q (standart 500 MB), Telegram rejimida Bot API getFile limiti 20 MB
 const MAX_FILE_SIZE_MB = useR2Storage
   ? Number(process.env.MAX_FILE_SIZE_MB) || 500
   : useTelegramStorage
@@ -45,17 +44,74 @@ if (!fs.existsSync(UPLOADS_DIR)) {
 }
 
 const app = express();
-app.use(cors());
-app.use(express.json());
+app.disable('x-powered-by');
+app.set('trust proxy', 1);
+
+// Xavfsizlik sarlavhalari (Telegram WebApp iframe ga ruxsat berilgan holda)
+app.use((_req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'no-referrer');
+  res.setHeader(
+    'Content-Security-Policy',
+    "frame-ancestors 'self' https://web.telegram.org https://*.telegram.org"
+  );
+  next();
+});
+
+// Faqat o'z domenimizdan CORS so'rovlarga ruxsat
+let allowedOrigin = false;
+if (WEBAPP_URL) {
+  try {
+    allowedOrigin = new URL(WEBAPP_URL).origin;
+  } catch {
+    allowedOrigin = false;
+  }
+}
+app.use(
+  cors({
+    origin: allowedOrigin || false,
+    methods: ['GET', 'POST', 'DELETE'],
+  })
+);
+
+app.use(express.json({ limit: '64kb' }));
 app.use(express.static(path.join(__dirname, 'public')));
+
+// Oddiy Rate Limiter (har IP uchun daqiqasiga 120 ta API so'rov)
+const rateBuckets = new Map();
+app.use('/api/', (req, res, next) => {
+  const ip = req.ip || req.socket?.remoteAddress || 'unknown';
+  const now = Date.now();
+  let bucket = rateBuckets.get(ip);
+  if (!bucket || now - bucket.start > 60_000) {
+    bucket = { start: now, count: 0 };
+  }
+  bucket.count += 1;
+  rateBuckets.set(ip, bucket);
+  if (bucket.count > 120) {
+    return res.status(429).json({ error: 'Juda ko‘p so‘rov yuborildi. Biroz kuting.' });
+  }
+  next();
+});
+
+// Vaqtinchalik yuklash chiptalari (R2 key injection ni oldini olish uchun)
+const pendingUploads = new Map();
+setInterval(() => {
+  const now = Date.now();
+  for (const [token, entry] of pendingUploads.entries()) {
+    if (now - entry.createdAt > 20 * 60 * 1000) {
+      pendingUploads.delete(token);
+    }
+  }
+}, 5 * 60 * 1000);
 
 const storage = useTelegramStorage
   ? multer.memoryStorage()
   : multer.diskStorage({
       destination: (_req, _file, cb) => cb(null, UPLOADS_DIR),
       filename: (_req, file, cb) => {
-        const id = crypto.randomBytes(6).toString('hex');
-        const ext = path.extname(file.originalname) || '';
+        const id = crypto.randomBytes(16).toString('hex');
+        const ext = path.extname(path.basename(file.originalname)) || '';
         cb(null, `${id}${ext}`);
       },
     });
@@ -69,19 +125,12 @@ const upload = multer({
 
 let bot = null;
 
-// Sog'liq tekshiruvi
+// Minimal sog'liq tekshiruvi (ichki konfiguratsiyani oshkor qilmaydi)
 app.get('/api/health', (_req, res) => {
-  res.json({
-    ok: true,
-    status: 'online',
-    uptimeSeconds: Math.floor(process.uptime()),
-    botConnected: Boolean(BOT_TOKEN),
-    storageMode,
-    maxFileSizeMb: MAX_FILE_SIZE_MB,
-  });
+  res.json({ ok: true, status: 'online' });
 });
 
-// Server statistikasi
+// Server statistikasi (faqat autentifikatsiyadan o'tgan foydalanuvchiga)
 app.get('/api/stats', telegramAuthMiddleware, (_req, res) => {
   const stats = store.getStats();
   res.json({
@@ -100,30 +149,48 @@ app.get('/api/files', telegramAuthMiddleware, (req, res) => {
   res.json({ files });
 });
 
-// Cloudflare R2 uchun to'g'ridan-to'g'ri yuklash (Presigned URL)
+// Cloudflare R2 uchun to'g'ridan-to'g'ri yuklash (Presigned URL + xavfsiz uploadToken)
 app.post('/api/files/presign-upload', telegramAuthMiddleware, async (req, res) => {
   if (!useR2Storage) {
     return res.status(400).json({ error: 'R2 saqlash rejimi faol emas' });
   }
 
   const { filename, mimeType, size } = req.body || {};
-  if (!filename) {
+  if (!filename || typeof filename !== 'string') {
     return res.status(400).json({ error: 'Fayl nomi ko‘rsatilmagan' });
   }
-  if (size && size > MAX_FILE_SIZE_MB * 1024 * 1024) {
+  const safeName = path.basename(filename).slice(0, 255);
+  const numericSize = Number(size) || 0;
+  if (numericSize > MAX_FILE_SIZE_MB * 1024 * 1024) {
     return res.status(413).json({ error: `Fayl hajmi ${MAX_FILE_SIZE_MB} MB limitdan oshib ketdi` });
   }
 
   try {
-    const id = crypto.randomBytes(6).toString('hex');
-    const ext = path.extname(filename) || '';
+    const id = crypto.randomBytes(16).toString('hex');
+    const ext = path.extname(safeName).slice(0, 16) || '';
     const key = `files/${id}${ext}`;
+    const uploadToken = crypto.randomBytes(24).toString('hex');
+    const safeMime =
+      typeof mimeType === 'string' && mimeType.length < 128
+        ? mimeType
+        : 'application/octet-stream';
+
     const uploadUrl = await r2.getPresignedUploadUrl({
       key,
-      mimeType: mimeType || 'application/octet-stream',
+      mimeType: safeMime,
     });
 
-    res.json({ id, key, uploadUrl });
+    pendingUploads.set(uploadToken, {
+      id,
+      key,
+      originalName: safeName,
+      mimeType: safeMime,
+      size: numericSize,
+      userId: String(req.tgUser?.id || ''),
+      createdAt: Date.now(),
+    });
+
+    res.json({ uploadToken, uploadUrl });
   } catch (err) {
     console.error('[R2] Presign xatolik:', err);
     res.status(500).json({ error: 'Yuklash havolasini yaratishda xatolik' });
@@ -135,22 +202,32 @@ app.post('/api/files/complete-upload', telegramAuthMiddleware, (req, res) => {
     return res.status(400).json({ error: 'R2 saqlash rejimi faol emas' });
   }
 
-  const { id, key, originalName, mimeType, size } = req.body || {};
-  if (!id || !key || !originalName) {
-    return res.status(400).json({ error: 'Ma’lumotlar to‘liq emas' });
+  const { uploadToken } = req.body || {};
+  if (!uploadToken || typeof uploadToken !== 'string') {
+    return res.status(400).json({ error: 'Yuklash chiptasi topilmadi' });
   }
+
+  const pending = pendingUploads.get(uploadToken);
+  if (!pending) {
+    return res.status(400).json({ error: 'Yuklash chiptasi yaroqsiz yoki muddati tugagan' });
+  }
+  if (pending.userId !== String(req.tgUser?.id || '')) {
+    return res.status(403).json({ error: 'Ruxsat rad etildi' });
+  }
+
+  pendingUploads.delete(uploadToken);
 
   const uploader = req.tgUser?.username
     ? `@${req.tgUser.username}`
     : req.tgUser?.first_name || 'Foydalanuvchi';
 
   const record = store.addFile({
-    id,
-    originalName,
-    storedName: key,
-    r2Key: key,
-    mimeType: mimeType || 'application/octet-stream',
-    size: Number(size) || 0,
+    id: pending.id,
+    originalName: pending.originalName,
+    storedName: pending.key,
+    r2Key: pending.key,
+    mimeType: pending.mimeType,
+    size: pending.size,
     uploadedBy: uploader,
   });
 
@@ -172,10 +249,12 @@ app.post('/api/files/upload', telegramAuthMiddleware, upload.array('files', 20),
     const saved = [];
 
     for (const file of req.files) {
-      const decodedName = Buffer.from(file.originalname, 'latin1').toString('utf8');
+      const decodedName = path
+        .basename(Buffer.from(file.originalname, 'latin1').toString('utf8'))
+        .slice(0, 255);
 
       if (useTelegramStorage && bot) {
-        const id = crypto.randomBytes(6).toString('hex');
+        const id = crypto.randomBytes(16).toString('hex');
         const tgMeta = await uploadToTelegram(bot, STORAGE_CHAT_ID, file.buffer, decodedName, uploader);
         const record = store.addFile({
           id,
@@ -245,7 +324,7 @@ app.get('/api/files/:id/preview', async (req, res) => {
     }
   }
 
-  const filePath = path.join(UPLOADS_DIR, record.storedName);
+  const filePath = path.join(UPLOADS_DIR, path.basename(record.storedName));
   if (!fs.existsSync(filePath)) return res.status(404).send('Fayl diskda topilmadi');
 
   res.setHeader('Content-Type', record.mimeType || 'application/octet-stream');
@@ -290,7 +369,7 @@ async function handleDownload(req, res) {
     }
   }
 
-  const filePath = path.join(UPLOADS_DIR, record.storedName);
+  const filePath = path.join(UPLOADS_DIR, path.basename(record.storedName));
   if (!fs.existsSync(filePath)) return res.status(404).json({ error: 'Fayl diskda topilmadi' });
 
   res.download(filePath, record.originalName);
@@ -311,7 +390,7 @@ app.delete('/api/files/:id', telegramAuthMiddleware, async (req, res) => {
     await deleteFromTelegram(bot, removed.tgChatId || STORAGE_CHAT_ID, removed.tgMessageId);
     scheduleIndexSync(bot, STORAGE_CHAT_ID, store.getAllFiles);
   } else {
-    const filePath = path.join(UPLOADS_DIR, removed.storedName);
+    const filePath = path.join(UPLOADS_DIR, path.basename(removed.storedName));
     if (fs.existsSync(filePath)) {
       fs.unlinkSync(filePath);
     }
@@ -342,7 +421,7 @@ app.listen(PORT, async () => {
   });
 
   if (useR2Storage) {
-    await r2.ensureR2Cors();
+    await r2.ensureR2Cors(WEBAPP_URL);
     const existingFiles = await r2.loadIndexFromR2();
     if (existingFiles) {
       store.replaceAllFiles(existingFiles);

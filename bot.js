@@ -3,6 +3,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { Bot, InlineKeyboard } = require('grammy');
 const store = require('./store');
+const { isUserAllowed } = require('./auth');
 const { scheduleIndexSync } = require('./telegramStorage');
 const r2 = require('./r2Storage');
 
@@ -14,8 +15,19 @@ function createBot({ botToken, webAppUrl, uploadsDir, storageChatId, useR2Storag
 
   const bot = new Bot(botToken);
 
+  // Shaxsiy Telegram ID ni bilish uchun
+  bot.command('myid', async (ctx) => {
+    await ctx.reply(
+      `👤 Sizning Telegram ID ingiz:\n\`${ctx.from?.id}\`\n\nFaqat o‘zingizga ruxsat berish uchun Railway Variables ichidagi \`ALLOWED_TG_IDS\` ga shu raqamni kiriting.`,
+      { parse_mode: 'Markdown' }
+    );
+  });
+
   // Guruh yoki chat ID sini aniqlash uchun
   bot.command('chatid', async (ctx) => {
+    if (!isUserAllowed(ctx.from?.id)) {
+      return ctx.reply('⛔ Sizda bu botdan foydalanish huquqi yo‘q.');
+    }
     await ctx.reply(
       `🆔 Ushbu chat ID si:\n\`${ctx.chat.id}\`\n\nBuni Railway Variables ichidagi \`STORAGE_CHAT_ID\` ga kiriting.`,
       { parse_mode: 'Markdown' }
@@ -24,6 +36,9 @@ function createBot({ botToken, webAppUrl, uploadsDir, storageChatId, useR2Storag
 
   bot.command('start', async (ctx) => {
     if (storageChatId && String(ctx.chat.id) === String(storageChatId)) return;
+    if (!isUserAllowed(ctx.from?.id)) {
+      return ctx.reply('⛔ Sizda ushbu shaxsiy fayl serveridan foydalanish huquqi yo‘q.');
+    }
 
     const isHttps = webAppUrl && webAppUrl.startsWith('https://');
     const storageNote = useR2Storage
@@ -52,6 +67,9 @@ function createBot({ botToken, webAppUrl, uploadsDir, storageChatId, useR2Storag
 
   bot.command('stats', async (ctx) => {
     if (storageChatId && String(ctx.chat.id) === String(storageChatId)) return;
+    if (!isUserAllowed(ctx.from?.id)) {
+      return ctx.reply('⛔ Sizda ushbu buyruqdan foydalanish huquqi yo‘q.');
+    }
 
     const stats = store.getStats();
     const mb = (stats.totalSize / (1024 * 1024)).toFixed(2);
@@ -73,9 +91,13 @@ function createBot({ botToken, webAppUrl, uploadsDir, storageChatId, useR2Storag
 
   async function saveTelegramFile(ctx, fileId, originalName, mimeType, fileSize) {
     if (storageChatId && String(ctx.chat.id) === String(storageChatId)) return;
+    if (!isUserAllowed(ctx.from?.id)) {
+      return ctx.reply('⛔ Sizda fayl yuklash huquqi yo‘q.');
+    }
 
     try {
-      const id = crypto.randomBytes(6).toString('hex');
+      const id = crypto.randomBytes(16).toString('hex');
+      const safeOriginalName = path.basename(originalName || `telegram_${id}`).slice(0, 255);
       const uploadedBy = ctx.from?.username
         ? `@${ctx.from.username}`
         : ctx.from?.first_name || 'Telegram';
@@ -89,7 +111,7 @@ function createBot({ botToken, webAppUrl, uploadsDir, storageChatId, useR2Storag
         if (!response.ok) throw new Error('Telegramdan faylni yuklab bo‘lmadi');
 
         const buffer = Buffer.from(await response.arrayBuffer());
-        const ext = path.extname(originalName || '') || path.extname(file.file_path) || '';
+        const ext = path.extname(safeOriginalName) || path.extname(file.file_path) || '';
         const key = `files/${id}${ext}`;
         await r2.uploadBufferToR2({
           key,
@@ -99,7 +121,7 @@ function createBot({ botToken, webAppUrl, uploadsDir, storageChatId, useR2Storag
 
         recordData = {
           id,
-          originalName: originalName || `telegram_${id}${ext}`,
+          originalName: safeOriginalName,
           storedName: key,
           r2Key: key,
           mimeType: mimeType || 'application/octet-stream',
@@ -110,7 +132,7 @@ function createBot({ botToken, webAppUrl, uploadsDir, storageChatId, useR2Storag
         const copied = await bot.api.copyMessage(storageChatId, ctx.chat.id, ctx.message.message_id);
         recordData = {
           id,
-          originalName: originalName || `telegram_${id}`,
+          originalName: safeOriginalName,
           storedName: `${id}`,
           mimeType: mimeType || 'application/octet-stream',
           size: fileSize || 0,
@@ -126,13 +148,13 @@ function createBot({ botToken, webAppUrl, uploadsDir, storageChatId, useR2Storag
         if (!response.ok) throw new Error('Telegramdan faylni yuklab bo‘lmadi');
 
         const buffer = Buffer.from(await response.arrayBuffer());
-        const ext = path.extname(originalName || '') || path.extname(file.file_path) || '';
+        const ext = path.extname(safeOriginalName) || path.extname(file.file_path) || '';
         const storedName = `${id}${ext}`;
         fs.writeFileSync(path.join(uploadsDir, storedName), buffer);
 
         recordData = {
           id,
-          originalName: originalName || `telegram_${id}${ext}`,
+          originalName: safeOriginalName,
           storedName,
           mimeType: mimeType || 'application/octet-stream',
           size: fileSize || buffer.length,
@@ -221,7 +243,7 @@ function createBot({ botToken, webAppUrl, uploadsDir, storageChatId, useR2Storag
     const existing = store.getAllFiles().some((f) => f.tgMessageId === post.message_id);
     if (existing) return;
 
-    const id = crypto.randomBytes(6).toString('hex');
+    const id = crypto.randomBytes(16).toString('hex');
     const originalName =
       media.file_name ||
       media.title ||
@@ -231,7 +253,7 @@ function createBot({ botToken, webAppUrl, uploadsDir, storageChatId, useR2Storag
 
     store.addFile({
       id,
-      originalName,
+      originalName: path.basename(originalName).slice(0, 255),
       storedName: id,
       mimeType,
       size: media.file_size || 0,

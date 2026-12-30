@@ -34,9 +34,19 @@ function getClient() {
   return s3Client;
 }
 
-async function ensureR2Cors() {
+async function ensureR2Cors(webAppUrl) {
   const client = getClient();
   if (!client) return;
+
+  let allowedOrigins = ['*'];
+  if (webAppUrl && webAppUrl.startsWith('https://')) {
+    try {
+      allowedOrigins = [new URL(webAppUrl).origin];
+    } catch {
+      allowedOrigins = ['*'];
+    }
+  }
+
   try {
     await client.send(
       new PutBucketCorsCommand({
@@ -44,9 +54,9 @@ async function ensureR2Cors() {
         CORSConfiguration: {
           CORSRules: [
             {
-              AllowedHeaders: ['*'],
-              AllowedMethods: ['GET', 'PUT', 'POST', 'HEAD'],
-              AllowedOrigins: ['*'],
+              AllowedHeaders: ['Content-Type'],
+              AllowedMethods: ['GET', 'PUT', 'HEAD'],
+              AllowedOrigins: allowedOrigins,
               ExposeHeaders: ['ETag'],
               MaxAgeSeconds: 3600,
             },
@@ -54,7 +64,7 @@ async function ensureR2Cors() {
         },
       })
     );
-    console.log('[R2] Bucket CORS sozlandi.');
+    console.log(`[R2] Bucket CORS sozlandi (${allowedOrigins.join(', ')}).`);
   } catch (err) {
     console.warn('[R2] CORS sozlashda ogohlantirish:', err.message);
   }
@@ -63,17 +73,21 @@ async function ensureR2Cors() {
 async function getPresignedUploadUrl({ key, mimeType }) {
   const client = getClient();
   if (!client) throw new Error('R2 sozlanmagan');
+  if (!key.startsWith('files/')) throw new Error('Noto‘g‘ri R2 kaliti');
+
   const command = new PutObjectCommand({
     Bucket: R2_BUCKET_NAME,
     Key: key,
     ContentType: mimeType || 'application/octet-stream',
   });
-  return getSignedUrl(client, command, { expiresIn: 3600 });
+  return getSignedUrl(client, command, { expiresIn: 900 });
 }
 
 async function getPresignedDownloadUrl({ key, filename, mimeType, inline = false }) {
   const client = getClient();
   if (!client) throw new Error('R2 sozlanmagan');
+  if (!key.startsWith('files/')) throw new Error('Noto‘g‘ri R2 kaliti');
+
   const encodedName = encodeURIComponent(filename || 'file');
   const disposition = inline
     ? `inline; filename*=UTF-8''${encodedName}`
@@ -85,12 +99,14 @@ async function getPresignedDownloadUrl({ key, filename, mimeType, inline = false
     ResponseContentDisposition: disposition,
     ResponseContentType: mimeType || 'application/octet-stream',
   });
-  return getSignedUrl(client, command, { expiresIn: 3600 });
+  return getSignedUrl(client, command, { expiresIn: 900 });
 }
 
 async function uploadBufferToR2({ key, buffer, mimeType }) {
   const client = getClient();
   if (!client) throw new Error('R2 sozlanmagan');
+  if (!key.startsWith('files/')) throw new Error('Noto‘g‘ri R2 kaliti');
+
   await client.send(
     new PutObjectCommand({
       Bucket: R2_BUCKET_NAME,
@@ -103,7 +119,7 @@ async function uploadBufferToR2({ key, buffer, mimeType }) {
 
 async function deleteFromR2(key) {
   const client = getClient();
-  if (!client || !key) return;
+  if (!client || !key || !key.startsWith('files/')) return;
   try {
     await client.send(
       new DeleteObjectCommand({
