@@ -29,6 +29,14 @@ function writeDb(data) {
   fs.writeFileSync(DB_FILE, JSON.stringify(data, null, 2), 'utf8');
 }
 
+function replaceAllFiles(files) {
+  writeDb({ files: Array.isArray(files) ? files : [] });
+}
+
+function getAllFiles() {
+  return readDb().files;
+}
+
 function getCategory(mimeType = '', fileName = '') {
   const mime = mimeType.toLowerCase();
   const ext = path.extname(fileName).toLowerCase();
@@ -132,4 +140,6 @@ module.exports = {
   deleteFileRecord,
   getStats,
   getCategory,
+  replaceAllFiles,
+  getAllFiles,
 };

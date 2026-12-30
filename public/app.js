@@ -104,7 +104,11 @@ async function fetchStats() {
     els.statFiles.textContent = data.totalFiles;
     els.statSize.textContent = formatBytes(data.totalSize);
     els.statDownloads.textContent = data.totalDownloads;
-    els.serverStatusText.textContent = data.botConnected ? 'Server + Bot faol' : 'Server faol';
+    if (data.storageMode === 'telegram-group') {
+      els.serverStatusText.textContent = 'Telegram Guruh • Faol';
+    } else {
+      els.serverStatusText.textContent = data.botConnected ? 'Server + Bot faol' : 'Server faol';
+    }
   } catch {
     els.serverStatusText.textContent = 'Aloqa uzildi';
   }

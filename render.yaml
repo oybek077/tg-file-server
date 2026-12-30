@@ -8,7 +8,9 @@ services:
     envVars:
       - key: BOT_TOKEN
         sync: false
+      - key: STORAGE_CHAT_ID
+        sync: false
       - key: WEBAPP_URL
         sync: false
       - key: MAX_FILE_SIZE_MB
-        value: 100
+        value: 20
